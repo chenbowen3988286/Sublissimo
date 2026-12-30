@@ -1,9 +1,58 @@
 import unittest
-from resources.lib.subtitle.srt_subtitle_creator import SrtSubtitleCreator
-from resources.lib.subtitle.sub_subtitle_creator import SubSubtitleCreator
-from resources.lib.subtitle.create_classical_times import create_classical_times
-from resources.lib.subtitle.subtitle import Subtitle
-from resources.lib.subtitle.subtitleline import SubtitleLine
+from unittest.mock import MagicMock, patch
+
+# Run the subtitle tests outside Kodi with the add-on's chardet dependency.
+with patch.dict("sys.modules", xbmcaddon=MagicMock(), xbmcgui=MagicMock(),
+                xbmcvfs=MagicMock()):
+    from resources.lib.subtitle import fileloading
+    from resources.lib.subtitle.controller import Controller
+    from resources.lib.subtitle.srt_subtitle_creator import SrtSubtitleCreator
+    from resources.lib.subtitle.sub_subtitle_creator import SubSubtitleCreator
+    from resources.lib.subtitle.create_classical_times import create_classical_times
+    from resources.lib.subtitle.subtitle import Subtitle
+    from resources.lib.subtitle.subtitleline import SubtitleLine
+
+
+class FileLoadingTests(unittest.TestCase):
+    def load_and_shift(self, data):
+        with patch.object(fileloading.xbmcvfs, "File") as open_file:
+            handle = open_file.return_value
+            handle.read.side_effect = lambda: data.decode("utf-8")
+            handle.readBytes.return_value = bytearray(data)
+            controller = Controller("in.srt")
+            controller.create_srt_subtitle()
+            subtitle = controller.get_subtitle()
+            subtitle.shift_subtitle(500)
+            subtitle.write_file("out.srt")
+            return handle.write.call_args[0][0]
+
+    def test_mixed_danish_cues_survive_sync(self):
+        first = "1\r\n00:00:01,000 --> 00:00:02,000\r\nÆblet på Østerbro\r\n\r\n"
+        last = "2\r\n00:00:03,000 --> 00:00:04,000\r\nÆblet på Østerbro\r\n\r\n"
+        for encodings in [("utf-8", "cp1252"), ("cp1252", "utf-8")]:
+            with self.subTest(encodings=encodings):
+                data = first.encode(encodings[0]) + last.encode(encodings[1])
+                result = self.load_and_shift(data)
+                self.assertIn("00:00:01,500 --> 00:00:02,500\nÆblet på Østerbro", result)
+                self.assertIn("00:00:03,500 --> 00:00:04,500\nÆblet på Østerbro", result)
+
+    def test_uniform_encodings_survive_sync(self):
+        cue = "1\n00:00:01,000 --> 00:00:02,000\nØ og Æ\n\n"
+        for encoding in ["utf-8", "cp1252", "utf-16"]:
+            with self.subTest(encoding=encoding):
+                result = self.load_and_shift(cue.encode(encoding))
+                self.assertIn("00:00:01,500 --> 00:00:02,500\nØ og Æ", result)
+
+    def test_latin_fallback_preserves_line_breaks(self):
+        data = "på\r\n".encode("utf-8") + "Æ og Ø\r\n\r\n".encode("cp1252")
+        lines, encoding = fileloading.decode_subtitle(data)
+        self.assertEqual(lines, ["på\r", "Æ og Ø\r", "\r", ""])
+        self.assertIn("utf-8", encoding)
+
+    def test_ascii_alone_does_not_signal_a_mixed_file(self):
+        data = "plain text\nÆ og Ø\n".encode("cp1252")
+        self.assertIsNone(fileloading.decode_mixed_lines(data))
+
 
 class TestCases(unittest.TestCase):
     def mock_srt(self):
@@ -78,7 +127,7 @@ class TestCases(unittest.TestCase):
             subtitlefile = self.mock_srt()
         subtitlecreator = SrtSubtitleCreator(subtitlefile)
         subtitlecreator.load_subtitle()
-        return Subtitle("mock_filename", subtitlecreator.subtitlelines, "utf-8", None)
+        return Subtitle("mock_filename", subtitlecreator.subtitlelines, "utf-8")
 
     def test_seach_in_subtitle(self):
         subtitle = self.mock_subtitle()
