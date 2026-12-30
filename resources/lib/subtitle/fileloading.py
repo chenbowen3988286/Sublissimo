@@ -8,6 +8,40 @@ ADDON = xbmcaddon.Addon()
 __addon__     = xbmcaddon.Addon()
 _  = __addon__.getLocalizedString
 
+
+def decode_subtitle(data):
+    # Newlines in UTF-16/32 aren't single bytes. Keep those files intact.
+    if b"\x00" not in data:
+        mixed = decode_mixed_lines(data)
+        if mixed:
+            return mixed
+    encoding = chardet.detect(data)["encoding"]
+    return data.decode(encoding).split("\n"), encoding
+
+
+def decode_mixed_lines(data):
+    # Only guess the encoding of lines that couldn't be read as UTF-8.
+    lines = data.split(b"\n")
+    legacy = {}
+    has_utf8 = False
+    for index, line in enumerate(lines):
+        try:
+            lines[index] = line.decode("utf-8")
+            if len(lines[index]) < len(line):  # a multibyte character
+                has_utf8 = True
+        except UnicodeDecodeError:
+            legacy[index] = line
+
+    if not has_utf8 or not legacy:
+        return None
+    encoding = chardet.detect(b"\n".join(legacy.values()))["encoding"]
+    if encoding not in ("ISO-8859-1", "ISO-8859-9", "Windows-1252", "Windows-1254"):
+        return None
+    for index, line in legacy.items():
+        lines[index] = line.decode(encoding)
+    return lines, "utf-8 + " + encoding
+
+
 class FileLoader:
     def __init__(self, filename):
         self.filename = filename
@@ -21,13 +55,9 @@ class FileLoader:
 
     def chardet_reader(self, filename):
         with closing(xbmcvfs.File(filename)) as file:
-            encoding_progress = xbmcgui.DialogProgress()
-            encoding_progress.create(_(35034), _(35035))
-            byte_string = bytes(file.readBytes())
-            result = chardet.detect(byte_string)
-            text_string = byte_string.decode(result["encoding"])
-            encoding_progress.close()
-        return text_string.split("\n"), result["encoding"]
+            with closing(xbmcgui.DialogProgress()) as encoding_progress:
+                encoding_progress.create(_(35034), _(35035))
+                return decode_subtitle(bytes(file.readBytes()))
 
     def read_with_replaced_errors(self, filename):
         with closing(xbmcvfs.File(filename)) as file:
